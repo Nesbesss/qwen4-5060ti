@@ -1,0 +1,42 @@
+# Local model: Qwen4-35B-A3B served on this computer by ./qwen4 start (added by harness/dsh/setup.sh).
+- id: agent-default-model
+  config:
+    provider: local-qwen4
+    model: qwen4-35b-a3b
+
+- id: llm-pi-ai
+  config:
+    providers:
+      local-qwen4:
+        displayName: Local Qwen4 (this computer)
+        api: openai-completions
+        baseURL: http://127.0.0.1:8080/v1
+        # The local server needs no key, but the client insists on one: a placeholder in ~/.dsh/.env.
+        apiKeyEnv: LOCAL_QWEN4_KEY
+        # Generous idle limit for very long prompt reads (the default is 5 minutes).
+        streamIdleTimeoutMs: 3600000
+        reasoning: high
+        compat:
+          supportsStore: false
+          # The server reads the thinking level from chat_template_kwargs.
+          thinkingFormat: chat-template
+          chatTemplateKwargs:
+            enable_thinking:
+              $var: thinking.enabled
+            reasoning_effort:
+              $var: thinking.effort
+              omitWhenOff: true
+        models:
+          - id: qwen4-35b-a3b
+            name: Qwen4-35B-A3B (local)
+            contextWindow: 262144
+            # Reply budget per model call (thinking included). The harness starts condensing old history at
+            # contextWindow - maxTokens - 65536: with 65536 here that is about 131K tokens of conversation.
+            maxTokens: 65536
+            input: [text, image]
+            reasoningEfforts:
+              off:
+              low: low
+              medium: high
+              high: high
+              max: xhigh

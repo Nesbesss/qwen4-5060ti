@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local model monitor</title>
+<style>
+  /* Colours by role (validated palette): series 1 blue, 2 orange, 3 aqua, 4 yellow; text never wears a series colour. */
+  .viz-root {
+    color-scheme: light;
+    --page: #f9f9f9; --surface: #ffffff; --text: #191919; --text2: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+    --track-blue: #cce3fd; --track: #efefef; --critical: #dc3c3d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --page: #0b0b0b; --surface: #191919; --text: #efefef; --text2: #9c9c9c;
+      --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+      --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+      --track-blue: #0e3d7e; --track: #383838; --critical: #dc3c3d;
+    }
+  }
+  :root[data-theme="dark"] .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --text: #efefef; --text2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+    --track-blue: #0e3d7e; --track: #383838; --critical: #dc3c3d;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--page); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; padding: 20px 24px 32px; }
+  .wrap { max-width: 1320px; margin: 0 auto; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-bottom: 16px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0; }
+  #sub { color: var(--text2); flex: 1 1 auto; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); font-weight: 600; }
+  .pill .ico { font-size: 13px; line-height: 1; color: var(--s1); }
+  .pill.idle .ico { color: var(--text2); }
+  .pill.offline .ico { color: var(--critical); }
+  .pill.generating .ico, .pill.reading .ico { animation: pulse 1.2s ease-in-out infinite; }
+  .pill .phase { font-weight: 400; color: var(--text2); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .pill .ico { animation: none !important; } }
+  .grid { display: grid; gap: 12px; margin-bottom: 12px; }
+  .tiles { grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); }
+  .meters { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  @media (max-width: 860px) { .charts { grid-template-columns: minmax(0, 1fr); } }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; min-width: 0; position: relative; }
+  .label { color: var(--text2); font-size: 13px; }
+  .value { font-size: 28px; font-weight: 600; line-height: 1.15; margin-top: 2px; }
+  .value small { font-size: 14px; font-weight: 400; color: var(--text2); margin-left: 4px; }
+  .note { color: var(--text2); font-size: 12.5px; margin-top: 4px; min-height: 1.4em; }
+  .spark { display: block; margin-top: 6px; width: 100%; height: 30px; }
+  .card h2 { font-size: 14px; font-weight: 600; margin: 0 0 2px; }
+  .head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .head .big { font-size: 20px; font-weight: 600; white-space: nowrap; }
+  .head .big small { font-size: 13px; font-weight: 400; color: var(--text2); }
+  .meter { height: 10px; border-radius: 999px; background: var(--track-blue); margin: 12px 0 10px; overflow: hidden; }
+  .meter > div { height: 100%; background: var(--s1); border-radius: 999px; min-width: 2px; transition: width .4s; }
+  .seg { display: flex; gap: 2px; height: 10px; margin: 12px 0 10px; }
+  .seg > div { min-width: 3px; height: 100%; transition: flex-grow .4s; outline: none; }
+  .seg > div:first-child { border-radius: 999px 0 0 999px; }
+  .seg > div:last-child { border-radius: 0 999px 999px 0; }
+  .seg > div:hover, .seg > div:focus-visible { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px var(--axis); }
+  .parts { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; font-size: 13px; }
+  .parts li { display: flex; align-items: center; gap: 8px; }
+  .parts .sw { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .parts .nm { flex: 1 1 auto; color: var(--text2); }
+  .parts .vl { font-variant-numeric: tabular-nums; }
+  .filters { display: flex; align-items: center; gap: 8px; margin: 18px 0 10px; color: var(--text2); font-size: 13px; }
+  .filters button { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 4px 12px; cursor: pointer; }
+  .filters button[aria-pressed="true"] { border-color: var(--s1); box-shadow: inset 0 0 0 1px var(--s1); font-weight: 600; }
+  .chart svg { display: block; width: 100%; height: 190px; outline: none; }
+  .chart svg text { font: 12px system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--text2); font-variant-numeric: tabular-nums; }
+  .chart svg text.end { fill: var(--text); font-weight: 600; }
+  .tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; box-shadow: 0 4px 14px rgba(0,0,0,.14); white-space: nowrap; z-index: 2; display: none; }
+  .tip b { font-size: 14px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12.5px; color: var(--text2); margin-top: 2px; }
+  .legend .key { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 6px; }
+  .legend b { color: var(--text); font-weight: 600; margin-left: 5px; }
+  .tip .key { display: inline-block; width: 12px; height: 2px; background: var(--s1); vertical-align: middle; margin-right: 6px; }
+  .tip .nm, .tip .when { color: var(--text2); }
+  .tip .nm { margin-left: 6px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  th { color: var(--text2); font-weight: 400; }
+  th:first-child, td:first-child, th:last-child, td:last-child { text-align: left; }
+  tr:last-child td { border-bottom: 0; }
+  .scroll { overflow-x: auto; }
+  footer { color: var(--text2); font-size: 12.5px; margin-top: 14px; }
+  body.stale .wrap { opacity: .55; }
+</style>
+</head>
+<body class="viz-root">
+<div class="wrap">
+  <header>
+    <h1>Local model monitor</h1>
+    <div id="sub">connecting…</div>
+    <div id="pill" class="pill idle" role="status"><span class="ico" id="ico">○</span><span id="act">Idle</span><span class="phase" id="phase"></span></div>
+  </header>
+
+  <section class="grid tiles" aria-label="Key figures">
+    <div class="card"><div class="label">Generation speed</div><div class="value" id="tSpeed">–</div><div class="note" id="tSpeedNote"></div><svg class="spark" id="spark" aria-hidden="true"></svg></div>
+    <div class="card"><div class="label" id="tReqLabel">Last request</div><div class="value" id="tReq">–</div><div class="note" id="tReqNote"></div></div>
+    <div class="card"><div class="label">Time to first token</div><div class="value" id="tTtft">–</div><div class="note" id="tTtftNote"></div></div>
+    <div class="card"><div class="label">Since the model started</div><div class="value" id="tTot">–</div><div class="note" id="tTotNote"></div></div>
+    <div class="card"><div class="label">Experts on the GPU</div><div class="value" id="tExp">–</div><div class="note" id="tExpNote"></div></div>
+    <div class="card"><div class="label">GPU load</div><div class="value" id="tGpu">–</div><div class="note" id="tGpuNote"></div></div>
+    <div class="card"><div class="label">Temperatures</div><div class="value" id="tTemp">–</div><div class="note" id="tTempNote"></div></div>
+  </section>
+
+  <section class="grid meters" aria-label="Memory and context">
+    <div class="card">
+      <div class="head"><h2>Context window</h2><div class="big" id="ctxBig">–</div></div>
+      <div class="meter" role="meter" aria-label="Context window used" aria-valuemin="0" aria-valuemax="100" id="ctxMeter"><div id="ctxFill" style="width:0%"></div></div>
+      <ul class="parts" id="ctxParts"></ul>
+    </div>
+    <div class="card">
+      <div class="head"><h2>RAM</h2><div class="big" id="ramBig">–</div></div>
+      <div class="seg" id="ramSeg"></div>
+      <ul class="parts" id="ramParts"></ul>
+    </div>
+    <div class="card">
+      <div class="head"><h2>Video memory</h2><div class="big" id="vramBig">–</div></div>
+      <div class="seg" id="vramSeg"></div>
+      <ul class="parts" id="vramParts"></ul>
+    </div>
+  </section>
+
+  <div class="filters" role="group" aria-label="Time range of the charts">
+    <span>Charts show the last</span>
+    <button data-range="120" aria-pressed="false">2 min</button>
+    <button data-range="600" aria-pressed="true">10 min</button>
+    <button data-range="1800" aria-pressed="false">30 min</button>
+  </div>
+
+  <section class="grid charts" aria-label="Charts over time">
+    <div class="card chart"><h2>Generation speed <span class="label">tokens per second</span></h2><svg id="cSpeed" tabindex="0" role="img" aria-label="Generation speed over time"></svg><div class="tip"></div></div>
+    <div class="card chart"><h2>Context in use <span class="label">tokens</span></h2><svg id="cCtx" tabindex="0" role="img" aria-label="Context in use over time"></svg><div class="tip"></div></div>
+    <div class="card chart"><h2>RAM available to other apps <span class="label">GiB</span></h2><svg id="cRam" tabindex="0" role="img" aria-label="RAM available over time"></svg><div class="tip"></div></div>
+    <div class="card chart"><h2>Video memory free <span class="label">GiB</span></h2><svg id="cVram" tabindex="0" role="img" aria-label="Video memory free over time"></svg><div class="tip"></div></div>
+    <div class="card chart"><h2>Temperatures <span class="label">°C</span></h2><div class="legend" id="lTemp"></div><svg id="cTemp" tabindex="0" role="img" aria-label="GPU and CPU temperature over time"></svg><div class="tip"></div></div>
+    <div class="card chart"><h2>GPU load <span class="label">%</span></h2><svg id="cGpu" tabindex="0" role="img" aria-label="GPU load over time"></svg><div class="tip"></div></div>
+  </section>
+
+  <section class="card" aria-label="Recent requests">
+    <h2>Recent requests</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Time</th><th>Prompt tokens</th><th>Reused</th><th>First token after</th><th>Reply tokens</th><th>Speed (tok/s)</th><th>Drafts kept</th><th>GPU cache hits</th><th>Ended</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+  </section>
+  <footer id="foot"></footer>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+const GIB = 1073741824;
+const int = n => n == null || isNaN(n) ? "–" : Math.round(n).toLocaleString("en-US");
+const one = n => n == null || isNaN(n) ? "–" : n.toFixed(1);
+const pct = x => x == null || isNaN(x) ? "–" : Math.round(x * 100) + "%";
+const css = name => getComputedStyle(document.body).getPropertyValue(name).trim();
+const clock = t => new Date(t * 1000).toLocaleTimeString("en-GB");
+let data = null, range = 600;
+
+function svgEl(tag, attrs, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+function setValue(id, main, unit) {            // big number with a small unit, built from text nodes
+  const e = $(id); e.textContent = main;
+  if (unit) { const s = document.createElement("small"); s.textContent = unit; e.appendChild(s); }
+}
+
+/* ---------- one whole split into parts: thin bar plus a list that carries the figures ---------- */
+function segmented(barId, listId, parts, total, fmt) {
+  const bar = $(barId), list = $(listId);
+  bar.textContent = ""; list.textContent = "";
+  for (const p of parts) {
+    if (p.value > total * 0.002) {
+      const d = document.createElement("div");
+      d.style.flex = (p.value / total) + " 1 0";
+      d.style.background = "var(" + p.color + ")";
+      d.tabIndex = 0; d.title = p.name + ": " + fmt(p.value);
+      d.setAttribute("aria-label", d.title);
+      bar.appendChild(d);
+    }
+    const li = document.createElement("li"), sw = document.createElement("span"), nm = document.createElement("span"), vl = document.createElement("span");
+    sw.className = "sw"; sw.style.background = "var(" + p.color + ")";
+    nm.className = "nm"; nm.textContent = p.name; vl.className = "vl"; vl.textContent = fmt(p.value);
+    li.append(sw, nm, vl); list.appendChild(li);
+  }
+}
+
+/* ---------- line chart: one series, hairline grid, end label, crosshair that snaps to the nearest sample ---------- */
+const charts = {};
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), n = v / p;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
+}
+/* opts.series: [{col, color, name}] (history column, CSS colour variable, name). One series: end label on the line.
+   Several: a legend above carries the names and current values, and the tooltip lists every series. */
+function lineChart(id, opts) {
+  const svg = $(id), tip = svg.parentNode.querySelector(".tip");
+  const st = charts[id] || (charts[id] = { hover: null });
+  if (!st.bound) {
+    st.bound = true;
+    const again = () => lineChart(id, st.opts);
+    svg.addEventListener("pointermove", ev => { const r = svg.getBoundingClientRect(); st.hover = (ev.clientX - r.left) / r.width; again(); });
+    svg.addEventListener("pointerleave", () => { st.hover = null; again(); });
+    svg.addEventListener("focus", () => { if (st.hover == null) { st.hover = 1; again(); } });
+    svg.addEventListener("blur", () => { st.hover = null; again(); });
+    svg.addEventListener("keydown", ev => {
+      if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+      st.hover = Math.min(1, Math.max(0, (st.hover == null ? 1 : st.hover) + (ev.key === "ArrowLeft" ? -0.02 : 0.02)));
+      again(); ev.preventDefault();
+    });
+  }
+  st.opts = opts;
+  const series = opts.series, multi = series.length > 1;
+  const W = Math.max(320, svg.clientWidth || 400), H = 190, L = 46, R = multi ? 16 : 58, T = 10, B = 24;
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  svg.textContent = "";
+  if (!data) return;
+  const now = data.now.now || Date.now() / 1000, t0 = now - range;
+  const rows = data.history.filter(p => p[0] >= t0);
+  const sets = series.map(sr => rows.filter(p => p[sr.col] != null));
+  const all = [].concat(...sets.map((pts, i) => pts.map(p => p[series[i].col])));
+  const ymax = opts.max || niceMax(Math.max(1e-9, ...all) * 1.05);
+  const X = t => L + (W - L - R) * (t - t0) / range, Y = v => T + (H - T - B) * (1 - v / ymax);
+  for (let i = 0; i <= 4; i++) {
+    const v = ymax * i / 4, y = Y(v);
+    svg.appendChild(svgEl("line", { x1: L, x2: W - R, y1: y, y2: y, stroke: css(i ? "--grid" : "--axis"), "stroke-width": 1 }));
+    svg.appendChild(svgEl("text", { x: L - 8, y: y + 4, "text-anchor": "end" }, opts.tick(v)));
+  }
+  const mins = range / 60;
+  [[t0, "−" + mins + " min", "start"], [t0 + range / 2, "−" + (mins / 2) + " min", "middle"], [now, "now", "end"]].forEach(a =>
+    svg.appendChild(svgEl("text", { x: X(a[0]), y: H - 6, "text-anchor": a[2] }, a[1])));
+  if (opts.legend) {
+    const lg = $(opts.legend); lg.textContent = "";
+    series.forEach((sr, i) => {
+      const item = document.createElement("span"), key = document.createElement("span"), val = document.createElement("b");
+      key.className = "key"; key.style.background = "var(" + sr.color + ")";
+      const lastP = sets[i][sets[i].length - 1];
+      val.textContent = lastP ? opts.fmt(lastP[sr.col]) + (opts.unit ? " " + opts.unit : "") : "–";
+      item.append(key, document.createTextNode(sr.name), val); lg.appendChild(item);
+    });
+  }
+  if (!all.length) {
+    svg.appendChild(svgEl("text", { x: (L + W - R) / 2, y: (T + H - B) / 2, "text-anchor": "middle" }, opts.empty || "No data in this range yet"));
+    tip.style.display = "none"; return;
+  }
+  series.forEach((sr, i) => {
+    const pts = sets[i]; if (!pts.length) return;
+    let d = "", prev = null;
+    for (const p of pts) { d += (prev != null && p[0] - prev < 3.5 ? "L" : "M") + X(p[0]).toFixed(1) + "," + Y(p[sr.col]).toFixed(1); prev = p[0]; }
+    svg.appendChild(svgEl("path", { d: d, fill: "none", stroke: css(sr.color), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    const last = pts[pts.length - 1];
+    svg.appendChild(svgEl("circle", { cx: X(last[0]), cy: Y(last[sr.col]), r: 4, fill: css(sr.color), stroke: css("--surface"), "stroke-width": 2 }));
+    if (!multi) svg.appendChild(svgEl("text", { x: X(last[0]) + 9, y: Y(last[sr.col]) + 4, class: "end" }, opts.fmt(last[sr.col])));
+  });
+  if (st.hover == null) { tip.style.display = "none"; return; }
+  const want = t0 + range * (st.hover * W - L) / (W - L - R);
+  const nearest = pts => pts.reduce((best, p) => Math.abs(p[0] - want) < Math.abs(best[0] - want) ? p : best, pts[0]);
+  const anchor = nearest(sets.find(pts => pts.length));
+  const hx = X(anchor[0]);
+  svg.appendChild(svgEl("line", { x1: hx, x2: hx, y1: T, y2: H - B, stroke: css("--axis"), "stroke-width": 1 }));
+  tip.textContent = "";
+  series.forEach((sr, i) => {
+    if (!sets[i].length) return;
+    const p = nearest(sets[i]);
+    svg.appendChild(svgEl("circle", { cx: X(p[0]), cy: Y(p[sr.col]), r: 4, fill: css(sr.color), stroke: css("--surface"), "stroke-width": 2 }));
+    const row = document.createElement("div"), key = document.createElement("span"), b = document.createElement("b");
+    key.className = "key"; key.style.background = "var(" + sr.color + ")";
+    b.textContent = opts.fmt(p[sr.col]) + (opts.unit ? " " + opts.unit : "");
+    row.append(key, b);
+    if (multi) { const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = sr.name; row.appendChild(nm); }
+    tip.appendChild(row);
+  });
+  const when = document.createElement("div"); when.className = "when"; when.textContent = clock(anchor[0]); tip.appendChild(when);
+  tip.style.display = "block";
+  const sx = svg.getBoundingClientRect(), cx = svg.parentNode.getBoundingClientRect();
+  const px = sx.left - cx.left + hx * sx.width / W;
+  tip.style.left = Math.min(cx.width - tip.offsetWidth - 8, Math.max(8, px + 12)) + "px";
+  tip.style.top = (sx.top - cx.top + 8) + "px";
+}
+function sparkline() {
+  const svg = $("spark"); svg.textContent = "";
+  if (!data) return;
+  const W = Math.max(120, svg.clientWidth || 160), H = 30, now = data.now.now, t0 = now - 120;
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  const pts = data.history.filter(p => p[0] >= t0 && p[1] != null);
+  if (pts.length < 2) return;
+  const ymax = Math.max(...pts.map(p => p[1])) * 1.1;
+  let d = "", prev = null;
+  for (const p of pts) { d += (prev != null && p[0] - prev < 3.5 ? "L" : "M") + (W * (p[0] - t0) / 120).toFixed(1) + "," + (H - 2 - (H - 4) * p[1] / ymax).toFixed(1); prev = p[0]; }
+  svg.appendChild(svgEl("path", { d: d, fill: "none", stroke: css("--s1"), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+}
+
+/* ---------- everything on the page from one state object ---------- */
+function render() {
+  const s = data.now, on = s.online;
+  $("sub").textContent = on ? [s.model, (s.engine || "engine") + " " + (s.version || ""), s.quant, s.max_context ? int(s.max_context / 1024) + "K context" : null].filter(Boolean).join(" · ")
+                            : "The model server is not answering. Start it with: ./qwen4 start";
+  const label = { generating: ["●", "Generating"], reading: ["◐", "Reading the prompt"], idle: ["○", "Idle"], offline: ["✕", "Offline"] }[s.activity] || ["○", "Idle"];
+  $("pill").className = "pill " + s.activity; $("ico").textContent = label[0]; $("act").textContent = label[1];
+  $("phase").textContent = s.phase && s.activity !== "idle" ? "· " + s.phase + (s.elapsed != null ? " · " + Math.round(s.elapsed) + " s" : "") : "";
+
+  const reqs = s.requests || [], last = reqs[reqs.length - 1];
+  if (s.tok_s != null) { setValue("tSpeed", int(s.tok_s), "tok/s"); $("tSpeedNote").textContent = "live, this reply"; }
+  else { setValue("tSpeed", last && last.tok_s != null ? int(last.tok_s) : "–", last ? "tok/s" : ""); $("tSpeedNote").textContent = last ? "last reply (nothing is generating now)" : "no replies yet"; }
+  const busy = s.activity === "generating" || s.activity === "reading";
+  $("tReqLabel").textContent = busy ? "This request" : "Last request";
+  setValue("tReq", int(s.generated), "tokens");
+  $("tReqNote").textContent = on ? "written · prompt " + int(s.prompt_tokens) + " tokens, " + pct(s.prompt_tokens ? s.reused / s.prompt_tokens : null) + " reused" + (busy && s.max_tokens ? " · limit " + int(s.max_tokens) : "") : "";
+  setValue("tTtft", last && last.ttft != null ? last.ttft.toFixed(2) : "–", last ? "s" : "");
+  $("tTtftNote").textContent = last ? "last request: " + int(last.prompt - (last.reused || 0)) + " new prompt tokens read" : "";
+  const t = s.totals || {};
+  setValue("tTot", int(t.requests), "requests");
+  $("tTotNote").textContent = t.written != null ? int(t.written) + " tokens written" + (t.decode_ms ? " · average " + int(t.written / t.decode_ms * 1000) + " tok/s" : "") : "";
+  setValue("tExp", int(s.expert_slots), s.experts_total ? "of " + int(s.experts_total) : "");
+  $("tExpNote").textContent = last && last.hit != null ? "last request: " + pct(last.hit) + " cache hits" + (last.accept != null ? ", " + pct(last.accept) + " of drafts kept" : "") : "";
+  const v = s.vram;
+  setValue("tGpu", v && v.util != null ? int(v.util) : "–", v ? "%" : "");
+  $("tGpuNote").textContent = v ? [v.power != null ? int(v.power) + " W" + (v.power_limit ? " of " + int(v.power_limit) : "") : null, s.cpu != null ? "CPU load " + int(s.cpu) + "%" : null].filter(Boolean).join(" · ") : "";
+  const tp = s.temps || {};
+  setValue("tTemp", tp.gpu != null ? int(tp.gpu) : "–", tp.gpu != null ? "°C GPU" : "");
+  $("tTempNote").textContent = [tp.cpu != null ? "CPU " + int(tp.cpu) + " °C" : null, tp.ssd != null ? "SSD " + int(tp.ssd) + " °C" : null, tp.gpu_fan != null ? "GPU fan " + int(tp.gpu_fan) + "%" : null].filter(Boolean).join(" · ");
+
+  /* context window: a single ratio against its limit */
+  const mc = s.max_context || 0, used = s.ctx_used || 0, share = mc ? used / mc : 0;
+  setValue("ctxBig", int(used), mc ? "of " + int(mc) + " tokens" : "");
+  $("ctxFill").style.width = Math.min(100, share * 100) + "%";
+  $("ctxMeter").setAttribute("aria-valuenow", Math.round(share * 100));
+  const cp = $("ctxParts"); cp.textContent = "";
+  [["Used", mc ? (share * 100).toFixed(1) + "%" : "–"], ["Prompt, reused from earlier turns", int(s.reused)], ["Prompt, newly read", int(Math.max(0, (s.prompt_tokens || 0) - (s.reused || 0)))], [busy ? "Written so far in this reply" : "Written in the last reply", int(s.generated)]].forEach(r => {
+    const li = document.createElement("li"), nm = document.createElement("span"), vl = document.createElement("span");
+    nm.className = "nm"; nm.textContent = r[0]; vl.className = "vl"; vl.textContent = r[1]; li.append(nm, vl); cp.appendChild(li);
+  });
+
+  const g = b => (b / GIB).toFixed(1) + " GiB", r = s.ram;
+  if (r) {
+    setValue("ramBig", (r.available / GIB).toFixed(1), "GiB available of " + (r.total / GIB).toFixed(1));
+    segmented("ramSeg", "ramParts", [
+      { name: "Model, locked in", value: r.engine_locked, color: "--s1" },
+      { name: "Other programs", value: r.other_apps, color: "--s2" },
+      { name: "Model file cache (given back on demand)", value: r.engine_cache, color: "--s3" },
+      { name: "Free and other cache", value: r.free, color: "--track" }], r.total, g);
+    const li = document.createElement("li"), nm = document.createElement("span"), vl = document.createElement("span");
+    nm.className = "nm"; nm.textContent = "Swap in use"; vl.className = "vl"; vl.textContent = g(r.swap_used) + " of " + g(r.swap_total); li.append(nm, vl); $("ramParts").appendChild(li);
+  }
+  if (v) {
+    setValue("vramBig", (v.free / GIB).toFixed(1), "GiB free of " + (v.total / GIB).toFixed(1));
+    segmented("vramSeg", "vramParts", [
+      { name: "Model experts", value: v.experts, color: "--s1" },
+      { name: "Desktop and other programs", value: v.desktop, color: "--s2" },
+      { name: "Conversation memory", value: v.kv, color: "--s3" },
+      { name: "Model, everything else", value: v.engine_other, color: "--s4" },
+      { name: "Free", value: v.free, color: "--track" }], v.total, g);
+  }
+
+  const one1 = (col, extra) => Object.assign({ series: [{ col: col, color: "--s1", name: "" }] }, extra);
+  lineChart("cSpeed", one1(1, { fmt: x => int(x), tick: x => int(x), unit: "tok/s", empty: "Nothing was generated in this range" }));
+  lineChart("cCtx", one1(6, { fmt: x => int(x), tick: x => x >= 10000 ? Math.round(x / 1000) + "K" : int(x), unit: "tokens" }));
+  lineChart("cRam", one1(2, { fmt: x => one(x), tick: x => one(x), unit: "GiB", max: r ? Math.ceil(r.total / GIB / 8) * 8 : null }));
+  lineChart("cVram", one1(4, { fmt: x => one(x), tick: x => one(x), unit: "GiB", max: v ? Math.ceil(v.total / GIB / 4) * 4 : null }));
+  lineChart("cTemp", { series: [{ col: 8, color: "--s1", name: "GPU" }, { col: 9, color: "--s2", name: "CPU" }], legend: "lTemp", fmt: x => int(x), tick: x => int(x), unit: "°C", max: 100 });
+  lineChart("cGpu", one1(5, { fmt: x => int(x), tick: x => int(x), unit: "%", max: 100 }));
+  sparkline();
+
+  const tb = $("rows"); tb.textContent = "";
+  reqs.slice(-15).reverse().forEach(q => {
+    const tr = document.createElement("tr");
+    [q.time ? clock(q.time) : "–", int(q.prompt), q.prompt ? pct((q.reused || 0) / q.prompt) : "–", q.ttft != null ? q.ttft.toFixed(2) + " s" : "–", int(q.output), q.tok_s != null ? int(q.tok_s) : "–", pct(q.accept), pct(q.hit), q.finish || "–"].forEach(c => {
+      const td = document.createElement("td"); td.textContent = c; tr.appendChild(td);
+    });
+    tb.appendChild(tr);
+  });
+  if (!reqs.length) { const tr = document.createElement("tr"), td = document.createElement("td"); td.colSpan = 9; td.textContent = on ? "No requests since the model started." : "The model is not running."; tr.appendChild(td); tb.appendChild(tr); }
+  $("foot").textContent = [s.since ? "Model started " + new Date(s.since * 1000).toLocaleTimeString("en-GB") : null, s.parked != null ? s.parked + " parked conversations" : null, s.kv ? s.kv + " conversation memory" : null, "updated " + clock(s.now), s.error ? "sampler error: " + s.error : null].filter(Boolean).join(" · ");
+}
+
+document.querySelectorAll(".filters button").forEach(b => b.addEventListener("click", () => {
+  range = +b.dataset.range;
+  document.querySelectorAll(".filters button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false"));
+  if (data) render();
+}));
+async function tick() {
+  try {
+    const res = await fetch("/api/state", { cache: "no-store" });
+    data = await res.json();
+    if (data.now && data.now.now) render();
+    document.body.classList.remove("stale");
+  } catch (e) { document.body.classList.add("stale"); }   // keep the last frame, dimmed, while the monitor is unreachable
+}
+window.addEventListener("resize", () => { if (data) render(); });
+const forced = new URLSearchParams(location.search).get("theme");   // ?theme=dark or ?theme=light overrides the system setting
+if (forced === "dark" || forced === "light") document.documentElement.dataset.theme = forced;
+const INITIAL = /*INITIAL*/null;            // filled in by the server so the page is complete on first paint
+if (INITIAL && INITIAL.now && INITIAL.now.now) { data = INITIAL; render(); }
+tick(); setInterval(tick, 1000);
+</script>
+</body>
+</html>

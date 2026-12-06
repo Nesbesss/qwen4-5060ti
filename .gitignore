@@ -1,0 +1,7 @@
+# created by install.sh / qwen4
+engine/
+models/
+run/
+config.env
+profiles/learned.prof
+__pycache__/

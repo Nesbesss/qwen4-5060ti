@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Run the local Qwen4-35B-A3B server.
+#
+#   ./qwen4 start [lean|max]   start the server (settings in config.env)
+#   ./qwen4 stop               stop it
+#   ./qwen4 restart [lean|max]
+#   ./qwen4 status             is it running, how fast, how much memory
+#   ./qwen4 endpoint           the URLs and a test request to copy
+#   ./qwen4 logs               follow the server log
+#   ./qwen4 monitor [stop]     the live monitor page
+#   ./qwen4 bench              a short speed test
+#   ./qwen4 command            print the full engine command the settings produce
+set -uo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+cd "$HERE" || exit 1
+ENGINE="$(ls -d engine/basalt-v*-linux-x64 2>/dev/null | sort -V | tail -1)"
+PACK="models/Qwen4-35B-A3B-NVFP4.basalt"
+[ -f config.env ] || cp config.env.example config.env
+# shellcheck disable=SC1090,SC1091
+. "${QWEN4_CONFIG:-./config.env}"      # QWEN4_CONFIG=/path/to/other.env runs with another settings file
+PORT="${PORT:-8080}"; HOST="${HOST:-127.0.0.1}"; MODE="${MODE:-lean}"; CONTEXT="${CONTEXT:-262144}"
+VRAM_RESERVE_MIB="${VRAM_RESERVE_MIB:-2000}"; VISION="${VISION:-dynamic}"; CONVERSATION_CACHE_MIB="${CONVERSATION_CACHE_MIB:-1024}"
+POOL_WORKERS="${POOL_WORKERS:-auto}"; MONITOR_PORT="${MONITOR_PORT-8090}"; EXTRA_ARGS="${EXTRA_ARGS:-}"
+URL="http://127.0.0.1:$PORT"
+mkdir -p run profiles
+
+need_install() { [ -n "$ENGINE" ] && [ -x "$ENGINE/bin/basalt" ] && [ -e "$PACK" ] && [ -f run/cuda-lib-path ] || { echo "Not installed yet: run ./install.sh first."; exit 1; }; }
+server_pid() { [ -f run/server.pid ] && kill -0 "$(cat run/server.pid)" 2>/dev/null && cat run/server.pid; }
+answers() { curl -fsS -m 2 -o /dev/null "$URL/v1/models" 2>/dev/null; }
+
+monitor_start() {
+  [ -n "$MONITOR_PORT" ] || return 0
+  curl -fsS -m 1 -o /dev/null "http://127.0.0.1:$MONITOR_PORT/api/state" 2>/dev/null && return 0
+  MODEL_URL="$URL" DASH_PORT="$MONITOR_PORT" DASH_PIDFILE="$HERE/run/monitor.pid" setsid nohup python3 dashboard/dash.py > run/monitor.log 2>&1 < /dev/null &
+}
+monitor_stop() { [ -f run/monitor.pid ] && kill "$(cat run/monitor.pid)" 2>/dev/null; rm -f run/monitor.pid; }
+
+stop() {
+  local pid; pid="$(server_pid)" || { rm -f run/server.pid; return 0; }
+  kill "$pid" 2>/dev/null
+  for _ in $(seq 90); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+  kill -9 "$pid" 2>/dev/null; rm -f run/server.pid
+}
+
+build_command() {       # fills CMD with the full server command for the current settings
+  case "$MODE" in
+    lean) ram=(--mmap-experts) ;;                 # experts the card does not hold are mapped from the pack file
+    max)  ram=(--resident-budget-gib 9.5) ;;      # ... or all locked in RAM, so misses can also go to the GPU over PCIe
+    *) echo "unknown mode: $MODE (lean or max)"; exit 2 ;;
+  esac
+  workers="$POOL_WORKERS"
+  if [ "$workers" = auto ]; then
+    cores="$(lscpu -p=CORE,SOCKET 2>/dev/null | grep -v '^#' | sort -u | wc -l)"; [ "$cores" -ge 1 ] || cores="$(nproc)"
+    workers=$(( cores - 2 )); [ "$workers" -ge 2 ] || workers=2
+  fi
+  # What the flags do, and what was measured on an RTX 5060 Ti 16 GB / Ryzen 5 5600 / 32 GB DDR4: docs/TUNING.md
+  # shellcheck disable=SC2206
+  CMD=(bin/basalt serve "$HERE/$PACK" --host "$HOST" --port "$PORT" --max-context "$CONTEXT" --kv int8 --max-running 1
+       --vision "$VISION" --vram-reserve-mib "$VRAM_RESERVE_MIB" --checkpoint-pool-mib 512 --pool-workers "$workers"
+       --prefill-cpu-share 0.45 --adapt-every 8 --conversation-cache-mib "$CONVERSATION_CACHE_MIB" --prompt-cache-root 1024
+       --expert-profile-save "$HERE/profiles/learned.prof" "${ram[@]}" $EXTRA_ARGS)
+}
+
+start() {
+  need_install
+  [ -n "${1:-}" ] && MODE="$1"
+  build_command
+  if server_pid >/dev/null; then echo "Already running (./qwen4 restart to apply new settings)."; endpoint; return 0; fi
+  if answers; then echo "Something else already answers on port $PORT. Stop it or change PORT in config.env."; exit 1; fi
+  free_mib="$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1)"
+  [ "$free_mib" -ge 11000 ] || echo "note: only $free_mib MiB of video memory is free; close GPU-heavy programs for more speed."
+  ( cd "$ENGINE" && LD_LIBRARY_PATH="$(cat "$HERE/run/cuda-lib-path")" exec setsid nohup "${CMD[@]}" > "$HERE/run/server.log" 2>&1 < /dev/null ) &
+  echo $! > run/server.pid
+  printf 'Starting (%s mode)' "$MODE"
+  for _ in $(seq 150); do
+    answers && break
+    server_pid >/dev/null || { echo; echo "The server stopped while starting. Last lines of run/server.log:"; tail -8 run/server.log; rm -f run/server.pid; exit 1; }
+    printf '.'; sleep 2
+  done
+  # One short throwaway answer: it returns when the model is fully loaded and takes the slow first tokens.
+  curl -s -m 600 -o /dev/null "$URL/v1/chat/completions" -H "Content-Type: application/json" \
+    -d '{"model":"warmup","messages":[{"role":"user","content":"Write a Python function that merges two sorted lists, with a docstring."}],"max_tokens":300,"temperature":0,"chat_template_kwargs":{"enable_thinking":false}}'
+  echo " ready."
+  monitor_start
+  endpoint
+}
+
+endpoint() {
+  cat <<EOF
+  OpenAI-compatible:   $URL/v1            (chat/completions, responses; any API key works)
+  Anthropic-style:     $URL/v1/messages
+  Model name:          anything (one model is served); context ${CONTEXT} tokens
+EOF
+  [ -n "$MONITOR_PORT" ] && echo "  Monitor:             http://127.0.0.1:$MONITOR_PORT"
+  cat <<EOF
+  Try it:
+    curl $URL/v1/chat/completions -H "Content-Type: application/json" \\
+      -d '{"model":"qwen4","messages":[{"role":"user","content":"Say hello in five words."}]}'
+EOF
+}
+
+status() {
+  if ! answers; then echo "Not running. Start it with: ./qwen4 start"; return 1; fi
+  curl -fsS -m 3 "$URL/metrics" | python3 -c '
+import json, sys
+m = json.load(sys.stdin); e = m.get("engine", {}); live = m.get("live", {}); t = m.get("totals", {})
+print("Running: %s, %s, context %s tokens" % (e.get("model"), e.get("quant"), "{:,}".format(e.get("max_context") or 0)))
+print("Now: %s%s" % (live.get("state") or "idle", (" (%s, %.0f tok/s)" % (live.get("phase"), live.get("tok_s") or 0)) if live.get("state") == "generating" else ""))
+if t.get("decode_ms"): print("Since start: %s requests, %s tokens written, average %.0f tok/s" % (t.get("requests"), "{:,}".format(t.get("written") or 0), (t.get("written") or 0) / t["decode_ms"] * 1000))
+print("Experts on the GPU: %s | video memory free: %s MiB" % (e.get("expert_slots"), e.get("vram_free_mib")))' 2>/dev/null
+  awk '/MemAvailable/{printf "RAM available to other programs: %.1f GiB\n", $2 / 1048576}' /proc/meminfo
+}
+
+case "${1:-}" in
+  start)    start "${2:-}" ;;
+  stop)     stop; echo "Stopped." ;;
+  restart)  stop; start "${2:-}" ;;
+  status)   status ;;
+  endpoint) endpoint ;;
+  logs)     tail -n 40 -f run/server.log ;;
+  monitor)  if [ "${2:-}" = stop ]; then monitor_stop; echo "Monitor stopped."; else MONITOR_PORT="${MONITOR_PORT:-8090}"; monitor_start; sleep 1; echo "Monitor: http://127.0.0.1:$MONITOR_PORT"; fi ;;
+  command)  need_install; build_command; echo "cd $ENGINE && LD_LIBRARY_PATH=$(cat run/cuda-lib-path) ${CMD[*]}" ;;
+  bench)    python3 tools/bench.py --url "$URL" --tests code,think,chat,prefill --runs 3 ;;
+  *)        sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
