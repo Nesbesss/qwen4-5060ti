@@ -1,0 +1,2 @@
+# keep Windows line endings in the Windows start script exactly as stored
+*.bat -text

@@ -14,6 +14,10 @@ basalt serve Qwen4-35B-A3B-NVFP4.basalt --max-context 262144 --kv int8 --max-run
                                                  --resident-budget-gib 9.5   (max)
 ```
 
+**On Windows** (Basalt's Windows build), use the same line without `--mmap-experts`: there the mapped model counts
+as the engine's own memory, which grows as the model is read until the RAM guard stops requests. See
+`windows/start-qwen4.bat`. Untested by us.
+
 ## Why each setting
 
 The model has 10,240 experts; about 4,700 of them fit on a 16 GB card next to a desktop. The rest are computed
