@@ -71,6 +71,9 @@ case "$DRIVER" in 615.*) ver_ge "$DRIVER" 615.71.09 || die "NVIDIA driver $DRIVE
 case "$GPU_NAME" in *5060\ Ti*) ;; *) warn "tuned and measured on an RTX 5060 Ti 16 GB; yours is $GPU_NAME (it should work, speeds will differ)" ;; esac
 RAM_GIB=$(awk '/MemTotal/{printf "%d", $2 / 1048576}' /proc/meminfo)
 [ "$RAM_GIB" -ge 29 ] || warn "this machine has $RAM_GIB GiB of RAM; the model's file cache wants about 17 GiB free, so expect slower replies"
+if grep -qi -E "microsoft|wsl" /proc/version 2>/dev/null; then
+  warn "this is WSL2, which the kit was not measured on. Windows gives WSL half of your RAM by default: set memory=28GB under [wsl2] in %UserProfile%\\.wslconfig and run wsl --shutdown, or the engine will stop requests with \"RAM critical\""
+fi
 GLIBC="$(ldd --version | head -1 | awk '{print $NF}')"
 ver_ge "$GLIBC" 2.38 || die "glibc $GLIBC is too old for the prebuilt engine (2.38 needed, e.g. Ubuntu 24.04 or newer)"
 NEED_GB=$([ $MODEL = 1 ] && [ -z "$PACK" ] && [ ! -f "models/$PACK_NAME.verified" ] && echo 40 || echo 3)

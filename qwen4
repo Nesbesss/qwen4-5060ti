@@ -20,7 +20,7 @@ PACK="models/Qwen4-35B-A3B-NVFP4.basalt"
 . "${QWEN4_CONFIG:-./config.env}"      # QWEN4_CONFIG=/path/to/other.env runs with another settings file
 PORT="${PORT:-8080}"; HOST="${HOST:-127.0.0.1}"; MODE="${MODE:-lean}"; CONTEXT="${CONTEXT:-262144}"
 VRAM_RESERVE_MIB="${VRAM_RESERVE_MIB:-2000}"; VISION="${VISION:-dynamic}"; CONVERSATION_CACHE_MIB="${CONVERSATION_CACHE_MIB:-1024}"
-POOL_WORKERS="${POOL_WORKERS:-auto}"; MONITOR_PORT="${MONITOR_PORT-8090}"; EXTRA_ARGS="${EXTRA_ARGS:-}"
+RAM_RESERVE_MIB="${RAM_RESERVE_MIB:-2048}"; POOL_WORKERS="${POOL_WORKERS:-auto}"; MONITOR_PORT="${MONITOR_PORT-8090}"; EXTRA_ARGS="${EXTRA_ARGS:-}"
 URL="http://127.0.0.1:$PORT"
 mkdir -p run profiles
 
@@ -56,7 +56,7 @@ build_command() {       # fills CMD with the full server command for the current
   # What the flags do, and what was measured on an RTX 5060 Ti 16 GB / Ryzen 5 5600 / 32 GB DDR4: docs/TUNING.md
   # shellcheck disable=SC2206
   CMD=(bin/basalt serve "$HERE/$PACK" --host "$HOST" --port "$PORT" --max-context "$CONTEXT" --kv int8 --max-running 1
-       --vision "$VISION" --vram-reserve-mib "$VRAM_RESERVE_MIB" --checkpoint-pool-mib 512 --pool-workers "$workers"
+       --vision "$VISION" --vram-reserve-mib "$VRAM_RESERVE_MIB" --ram-reserve-mib "$RAM_RESERVE_MIB" --checkpoint-pool-mib 512 --pool-workers "$workers"
        --prefill-cpu-share 0.45 --adapt-every 8 --conversation-cache-mib "$CONVERSATION_CACHE_MIB" --prompt-cache-root 1024
        --expert-profile-save "$HERE/profiles/learned.prof" "${ram[@]}" $EXTRA_ARGS)
 }

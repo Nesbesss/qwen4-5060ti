@@ -40,6 +40,16 @@ Quality: the pack agrees with the full-precision model on 94.3% of next-token ch
 No sudo is needed. CUDA does not have to be installed: the installer gets NVIDIA's runtime libraries from their
 official Python wheels.
 
+**Native Linux only.** Everything here was built and measured on Linux running directly on the machine.
+
+- **WSL2** can run it, but Windows gives WSL only half of your RAM by default, which is too little. Put
+  `memory=28GB` under `[wsl2]` in `%UserProfile%\.wslconfig`, run `wsl --shutdown`, and check `free -g` inside
+  WSL before installing. Expect lower speed than the table.
+- **Windows without WSL** is not covered by these scripts and was not tested. If you run Basalt's Windows build
+  with the settings from this repository and get `RAM critical` errors, the likely cause is `--mmap-experts`:
+  going by the engine's source, Windows counts the mapped model as used memory, so free RAM shrinks as more of the
+  model is read. Try `--resident-budget-gib 9.5` in its place, with about 16 GB of RAM free for the engine.
+
 ## Install
 
 ```sh
@@ -129,6 +139,7 @@ Edit `config.env`, then `./qwen4 restart`.
 | `VRAM_RESERVE_MIB` | `2000` | Video memory left free for the desktop. On a headless machine use `700`. |
 | `VISION` | `dynamic` | `off` saves about 0.9 GiB of RAM. |
 | `CONVERSATION_CACHE_MIB` | `1024` | Lets a new agent session reuse its system prompt instead of reading it again. |
+| `RAM_RESERVE_MIB` | `2048` | RAM the engine leaves free for everything else. Raise it if you see `RAM critical` in the log. |
 | `POOL_WORKERS` | `auto` | CPU threads for experts the GPU does not hold. |
 | `PORT`, `HOST` | `8080`, `127.0.0.1` | Where the server listens. |
 
@@ -144,6 +155,13 @@ What each engine flag does and what was measured: [docs/TUNING.md](docs/TUNING.m
 
 - **The server stops while starting.** `./qwen4 logs` shows why. Most often another program holds the video
   memory: check `nvidia-smi`.
+- **`RAM critical (... MiB free < 1024 MiB hard floor): request stopped` in the log.** The engine stops a request
+  rather than let the machine run out of memory. It is not a leak: something left it too little free RAM.
+  - Close memory-heavy programs, or set `RAM_RESERVE_MIB=6000` in `config.env` so the engine keeps more headroom.
+  - In `max` mode, switch to `MODE=lean` (about 9 GiB less locked RAM).
+  - Long conversations add to it: a parked 50K-token conversation takes about 1 GiB. `CONVERSATION_CACHE_MIB=0`
+    turns parking off.
+  - On WSL2 or Windows, see the note under Requirements: this message is the usual symptom there.
 - **Slower than the table.** Check free video memory before starting, and that nothing else is using the GPU.
   The first replies after a start are slower while the model settles which experts to keep on the card.
 - **Replies loop or look garbled.** Update the NVIDIA driver (see Requirements).
